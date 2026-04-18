@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"backend/pkg/security"
 )
 
 // Message represents a single chat message
@@ -71,6 +73,11 @@ func (c *Client) ChatStream(messages []Message) (<-chan string, <-chan error) {
 			} else {
 				url += "/chat/completions"
 			}
+		}
+
+		if !security.IsSafeURL(url) {
+			errChan <- fmt.Errorf("url is not allowed: %s", url)
+			return
 		}
 
 		reqBody := ChatRequest{
