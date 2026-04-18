@@ -59,20 +59,20 @@ func cleanupStore() {
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
 	// Extract ID from URL /api/config/{id}
 	id := r.URL.Path[len("/api/config/"):]
 	if id == "" {
-		http.Error(w, "Missing ID", http.StatusBadRequest)
+		writeError(w, "Missing ID", http.StatusBadRequest)
 		return
 	}
 
 	var req arena.DebateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -91,7 +91,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	// Extract ID from URL /api/stream/{id}
 	id := r.URL.Path[len("/api/stream/"):]
 	if id == "" {
-		http.Error(w, "Missing ID", http.StatusBadRequest)
+		writeError(w, "Missing ID", http.StatusBadRequest)
 		return
 	}
 
@@ -100,7 +100,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	storeMutex.RUnlock()
 
 	if !exists {
-		http.Error(w, "Session not found", http.StatusNotFound)
+		writeError(w, "Session not found", http.StatusNotFound)
 		return
 	}
 
@@ -111,9 +111,14 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 
 	sse, err := arena.NewSSEServer(w)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	arena.RunDebate(config.Data, sse)
+}
+
+func writeError(w http.ResponseWriter, message string, code int) {
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
