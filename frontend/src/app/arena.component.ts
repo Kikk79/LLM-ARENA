@@ -76,6 +76,12 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
   eventSource?: EventSource;
   currentSpeaker: string | null = null;
 
+  private connectionState: 'connecting' | 'connected' | 'disconnected' | 'reconnecting' = 'disconnected';
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
+  private baseReconnectDelay = 1000;
+  private reconnectTimer?: any;
+
   @ViewChild('scrollContainer') private scrollContainer!: ElementRef;
 
   constructor(private debateService: DebateService, private cdr: ChangeDetectorRef) {}
@@ -93,16 +99,57 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
   }
 
   ngOnInit() {
+    this.connect();
+  }
+
+  private handleConnectionError() {
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      console.error('Max reconnection attempts reached, stopping');
+      this.stop();
+      return;
+    }
+
+    this.connectionState = 'reconnecting';
+    this.reconnectAttempts++;
+    const delay = Math.min(this.baseReconnectDelay * Math.pow(2, this.reconnectAttempts - 1), 30000);
+    console.log(`Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = undefined;
+    }
+
+    this.reconnectTimer = setTimeout(() => {
+      this.connect();
+    }, delay);
+  }
+
+  private connect() {
     if (!this.sessionId) return;
 
+    if (this.eventSource) {
+      this.eventSource.close();
+    }
+
+    this.connectionState = this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting';
     const url = this.debateService.getStreamUrl(this.sessionId);
     this.eventSource = new EventSource(url);
+
+    this.eventSource.onerror = (e) => {
+      console.error('SSE Error', e);
+      this.handleConnectionError();
+    };
+
+    this.eventSource.onopen = () => {
+      console.log('SSE Connected');
+      this.connectionState = 'connected';
+      this.reconnectAttempts = 0;
+    };
 
     this.eventSource.addEventListener('turn_start', (e: MessageEvent) => {
       const data = JSON.parse(e.data);
       console.log('[turn_start]', data);
       this.currentSpeaker = data.speaker;
-      // Only prepare message slot, will be shown when first chunk arrives
       this.messages.push({
         speaker: data.speaker,
         side: data.side as 'A' | 'B',
@@ -116,8 +163,6 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
       const data = JSON.parse(e.data);
       console.log('[chunk]', data, 'Current messages:', this.messages.map(m => ({speaker: m.speaker, side: m.side, streaming: m.isStreaming, textLength: m.text.length})));
       
-      // Find the LAST message that matches this chunk's side and is currently streaming
-      // We search backwards because the latest message for this side is most recent
       for (let i = this.messages.length - 1; i >= 0; i--) {
         const msg = this.messages[i];
         if (msg.side === data.side && msg.isStreaming) {
@@ -135,14 +180,12 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
       const data = JSON.parse(e.data);
       console.log('[turn_end]', data, 'Messages:', this.messages.map(m => ({speaker: m.speaker, side: m.side, streaming: m.isStreaming, textLength: m.text.length})));
       
-      // Find the streaming message with matching side and mark it as complete
       for (let i = this.messages.length - 1; i >= 0; i--) {
         const msg = this.messages[i];
         if (msg.side === data.side && msg.isStreaming) {
           msg.isStreaming = false;
           console.log(`[turn_end] Completed message ${i}:`, msg.speaker, 'Text length:', msg.text.length);
           
-          // Warn if message is empty - this indicates a problem
           if (!msg.text || msg.text.trim().length === 0) {
             console.error('[turn_end] WARNING: Message completed but has no text!', msg);
           }
@@ -156,7 +199,7 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
 
     this.eventSource.addEventListener('error', (e) => {
       console.error('SSE Error', e);
-      this.stop();
+      this.handleConnectionError();
     });
 
     this.eventSource.addEventListener('done', () => {
@@ -175,10 +218,16 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
   }
 
   stop() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = undefined;
     }
+    this.connectionState = 'disconnected';
+    this.reconnectAttempts = 0;
     this.currentSpeaker = null;
   }
 
