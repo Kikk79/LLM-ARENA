@@ -104,11 +104,6 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clean up store to prevent memory leak (optional, or use a TTL cache)
-	// storeMutex.Lock()
-	// delete(configStore, id)
-	// storeMutex.Unlock()
-
 	sse, err := arena.NewSSEServer(w)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -116,4 +111,8 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	arena.RunDebate(config.Data, sse)
+
+	storeMutex.Lock()
+	delete(configStore, id)
+	storeMutex.Unlock()
 }
