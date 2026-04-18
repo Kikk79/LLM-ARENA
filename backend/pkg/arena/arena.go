@@ -16,6 +16,7 @@ type ParticipantConfig struct {
 	APIKey       string `json:"apiKey"`
 	Model        string `json:"model"`
 	SystemPrompt string `json:"systemPrompt"`
+	Referer      string `json:"referer"`
 }
 
 // DebateRequest defines the payload to start a debate
@@ -61,12 +62,14 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 		BaseURL: req.ParticipantA.BaseURL,
 		APIKey:  req.ParticipantA.APIKey,
 		Model:   req.ParticipantA.Model,
+		Referer: req.ParticipantA.Referer,
 	})
 
 	clientB := llm.NewClient(llm.Config{
 		BaseURL: req.ParticipantB.BaseURL,
 		APIKey:  req.ParticipantB.APIKey,
 		Model:   req.ParticipantB.Model,
+		Referer: req.ParticipantB.Referer,
 	})
 
 	// Shared History

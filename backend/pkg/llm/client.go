@@ -20,6 +20,7 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	Referer string
 }
 
 // Client is the LLM API client
@@ -93,8 +94,11 @@ func (c *Client) ChatStream(messages []Message) (<-chan string, <-chan error) {
 
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-		// For OpenRouter specifically, they like Referer/Title headers, but optional.
-		req.Header.Set("HTTP-Referer", "http://localhost:4200")
+		referer := c.config.Referer
+		if referer == "" {
+			referer = "http://localhost:4200"
+		}
+		req.Header.Set("HTTP-Referer", referer)
 		req.Header.Set("X-Title", "LLM-Arena")
 
 		resp, err := c.http.Do(req)
