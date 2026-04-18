@@ -42,7 +42,6 @@ func NewSSEServer(w http.ResponseWriter) (*SSEServer, error) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*") // Adjust for prod
 
 	return &SSEServer{w: w, flusher: flusher}, nil
 }
