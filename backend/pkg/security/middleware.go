@@ -38,11 +38,16 @@ func IsSafeURL(targetURL string) bool {
 		return false
 	}
 
-	// For LOCAL development: Allow localhost, 127.0.0.1
+	// For LOCAL development: Allow localhost, 127.0.0.1, and private IPs
 	// In PRODUCTION: Remove this allowance!
 	host := u.Hostname()
 	if host == "localhost" || host == "127.0.0.1" {
 		return true // Allow local development
+	}
+	
+	// Check if host is a private IP
+	if ip := net.ParseIP(host); ip != nil && ip.IsPrivate() {
+		return true // Allow private IPs for local development
 	}
 
 	// For public hosts, still check for private networks
@@ -53,8 +58,8 @@ func IsSafeURL(targetURL string) bool {
 	}
 
 	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() {
-			// Block other private IPs that aren't explicitly whitelisted above
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			// Block loopback and unspecified IPs
 			return false
 		}
 	}

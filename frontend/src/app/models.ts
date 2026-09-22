@@ -4,6 +4,7 @@ export interface ParticipantConfig {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  maxSentences?: number; // Optional: 0 or undefined = unlimited
 }
 
 export interface DebateRequest {
@@ -18,4 +19,11 @@ export interface ChatMessage {
   side: 'A' | 'B';
   text: string;
   isStreaming: boolean;
+}
+
+export interface Model {
+  id: string;
+  object: string;
+  created: number;
+  owned_by: string;
 }

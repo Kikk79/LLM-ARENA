@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"llm-arena/pkg/arena"
+	"llm-arena/pkg/llm"
 	"llm-arena/pkg/security"
 )
 
@@ -27,20 +28,21 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config/", handleConfig)
 	mux.HandleFunc("/api/stream/", handleStream)
+	mux.HandleFunc("/api/models", handleModels)
 
 	// Start cleanup routine for memory safety
 	go cleanupStore()
 
 	// Use security middleware with proper CORS for Angular dev server
 	srv := &http.Server{
-		Addr:         ":8080",
+		Addr:         ":3000",
 		Handler:      security.CORSMiddleware("http://localhost:4200", mux), // Allow Angular Dev Server
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 0, // Must be 0 for SSE to work
 		IdleTimeout:  60 * time.Second,
 	}
 
-	fmt.Println("Secure Server starting on :8080")
+	fmt.Println("Secure Server starting on :3000")
 	log.Fatal(srv.ListenAndServe())
 }
 
@@ -116,4 +118,38 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	arena.RunDebate(config.Data, sse)
+}
+
+func handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Get query parameters
+	baseURL := r.URL.Query().Get("baseUrl")
+	apiKey := r.URL.Query().Get("apiKey")
+
+	if baseURL == "" {
+		http.Error(w, "baseUrl parameter required", http.StatusBadRequest)
+		return
+	}
+
+	// Create a temporary client to fetch models
+	client := llm.NewClient(llm.Config{
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+	})
+
+	// Fetch models with timeout
+	models, err := client.GetModels()
+	if err != nil {
+		log.Printf("Failed to fetch models from %s: %v", baseURL, err)
+		http.Error(w, fmt.Sprintf("Failed to fetch models: %v", err), http.StatusBadGateway)
+		return
+	}
+
+	// Return models as JSON
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(models)
 }

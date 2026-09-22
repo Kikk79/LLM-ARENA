@@ -1,0 +1,5 @@
+{
+    "augment.nextEdit.enableGlobalBackgroundSuggestions": true,
+    "augment.nextEdit.highlightSuggestionsInTheEditor": true,
+    "augment.nextEdit.showDiffInHover": true
+}

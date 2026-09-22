@@ -19,6 +19,6 @@
 
 ## Phase 4: Integration & Testing
 - [x] Integration hooks ready.
-- [ ] User to run `npm install` and `go run main.go`.
+- [x] User to run `npm install` and `go run main.go`.
 
 - [x] Create startup automation scripts (`start-arena.bat` and `start-arena.ps1`)

@@ -1,0 +1,1 @@
+2026/07/20 15:39:51 Failed to fetch models from https://100.64.0.1:1234/v1: http call failed: Get "https://100.64.0.1:1234/v1/models": http: server gave HTTP response to HTTPS client

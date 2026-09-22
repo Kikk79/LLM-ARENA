@@ -154,13 +154,33 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
       this.cdr.detectChanges();
     });
 
-    this.eventSource.addEventListener('error', (e) => {
+    this.eventSource.addEventListener('error', (e: any) => {
       console.error('SSE Error', e);
+      let errorMsg = 'Stream connection lost or error occurred';
+      if (e.data) {
+        try {
+          const parsed = JSON.parse(e.data);
+          if (parsed.error) errorMsg = parsed.error;
+        } catch(err) {}
+      }
+      
+      if (this.currentSpeaker) {
+        const lastMsg = this.messages.find(m => m.side === this.currentSpeaker && m.isStreaming);
+        if (lastMsg) {
+          lastMsg.text += `\n\n[ERROR: ${errorMsg}]`;
+          lastMsg.isStreaming = false;
+        }
+      } else {
+        alert('Debate Error: ' + errorMsg);
+      }
+      
       this.stop();
+      this.cdr.detectChanges();
     });
 
     this.eventSource.addEventListener('done', () => {
       this.stop();
+      this.cdr.detectChanges();
     });
   }
 
@@ -179,6 +199,17 @@ export class ArenaComponent implements OnInit, OnDestroy, AfterViewChecked {
       this.eventSource.close();
       this.eventSource = undefined;
     }
+    
+    // Fix any messages that are stuck in 'Thinking...' state
+    this.messages.forEach(m => {
+      if (m.isStreaming) {
+        m.isStreaming = false;
+        if (!m.text) {
+          m.text = '[Turn cancelled or stream stopped]';
+        }
+      }
+    });
+    
     this.currentSpeaker = null;
   }
 

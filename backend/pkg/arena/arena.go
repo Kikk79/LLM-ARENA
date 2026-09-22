@@ -16,6 +16,7 @@ type ParticipantConfig struct {
 	APIKey       string `json:"apiKey"`
 	Model        string `json:"model"`
 	SystemPrompt string `json:"systemPrompt"`
+	MaxSentences int    `json:"maxSentences"` // 0 = unlimited
 }
 
 // DebateRequest defines the payload to start a debate
@@ -24,6 +25,14 @@ type DebateRequest struct {
 	Rounds       int               `json:"rounds"` // Optional limit
 	ParticipantA ParticipantConfig `json:"participantA"`
 	ParticipantB ParticipantConfig `json:"participantB"`
+}
+
+// HistoryEntry represents one message in the debate history
+type HistoryEntry struct {
+	Speaker string
+	Side    string // "A" or "B"
+	Content string
+	Round   int
 }
 
 // SSEServer handles the streaming response
@@ -69,9 +78,8 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 		Model:   req.ParticipantB.Model,
 	})
 
-	// Shared History
-	// We track the conversation as a series of exchanges
-	conversationHistory := []string{}
+	// Shared History with full metadata
+	conversationHistory := []HistoryEntry{}
 
 	// Max rounds safety break
 	maxRounds := req.Rounds
@@ -85,17 +93,20 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 		var currentClient *llm.Client
 		var currentName string
 		var currentSystemPrompt string
+		var currentConfig ParticipantConfig
 		var roleTag string // Just for ID in frontend
 
 		if i%2 == 0 {
 			currentClient = clientA
 			currentName = req.ParticipantA.Name
 			currentSystemPrompt = req.ParticipantA.SystemPrompt
+			currentConfig = req.ParticipantA
 			roleTag = "A"
 		} else {
 			currentClient = clientB
 			currentName = req.ParticipantB.Name
 			currentSystemPrompt = req.ParticipantB.SystemPrompt
+			currentConfig = req.ParticipantB
 			roleTag = "B"
 		}
 
@@ -105,34 +116,76 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 		// System prompt includes both the debate topic and the speaker's persona
 		systemPrompt := fmt.Sprintf("The topic of the debate is: %s\n\n%s", req.Topic, currentSystemPrompt)
 
+		// Add sentence limit instruction if specified
+		if currentConfig.MaxSentences > 0 {
+			systemPrompt += fmt.Sprintf("\n\nIMPORTANT: You must respond in exactly %d sentence%s. Be concise and start generating immediately.",
+				currentConfig.MaxSentences,
+				func() string {
+					if currentConfig.MaxSentences == 1 {
+						return ""
+					}
+					return "s"
+				}())
+		}
+
 		turnMessages := []llm.Message{
 			{Role: "system", Content: systemPrompt},
 		}
 
-		// Build conversation context from history
+		// Build conversation context from FULL history
 		if len(conversationHistory) == 0 {
 			// First turn: give opening instruction
 			turnMessages = append(turnMessages, llm.Message{
 				Role:    "user",
 				Content: "Please begin the debate with your opening statement.",
 			})
-			fmt.Printf("[DEBATE] First turn prompt: 'Please begin the debate...'\n")
+			fmt.Printf("[DEBATE] First turn - no history\n")
 		} else {
-			// Add previous exchanges as context
-			// The last message in history is what the OTHER debater just said
-			lastMessage := conversationHistory[len(conversationHistory)-1]
-			fmt.Printf("[DEBATE] Context for %s: Last message from opponent (length %d): %s...\n",
-				currentName, len(lastMessage),
-				func() string {
-					if len(lastMessage) > 50 {
-						return lastMessage[:50]
-					}
-					return lastMessage
-				}())
-			turnMessages = append(turnMessages, llm.Message{
-				Role:    "user",
-				Content: lastMessage,
-			})
+			// Build context with proper role alternation, but manage length for free tier limits
+			// For the current speaker: their own messages are "assistant", opponent's are "user"
+			fmt.Printf("[DEBATE] Building context with %d history entries for %s\n", len(conversationHistory), currentName)
+
+			// For free tier models, limit context to prevent 400 errors
+			maxHistoryEntries := 10 // Keep last 5 exchanges (10 messages)
+			if strings.Contains(strings.ToLower(currentConfig.Model), "free") {
+				maxHistoryEntries = 4 // Keep last 2 exchanges for free tier
+				fmt.Printf("[DEBATE] Free tier model detected, limiting history to %d entries\n", maxHistoryEntries)
+			}
+
+			// Take only the most recent entries
+			recentHistory := conversationHistory
+			if len(conversationHistory) > maxHistoryEntries {
+				recentHistory = conversationHistory[len(conversationHistory)-maxHistoryEntries:]
+				fmt.Printf("[DEBATE] Truncated history from %d to %d entries\n", len(conversationHistory), len(recentHistory))
+			}
+
+			for idx, entry := range recentHistory {
+				// Skip empty entries to prevent conversation corruption
+				if len(strings.TrimSpace(entry.Content)) == 0 {
+					fmt.Printf("[DEBATE]   Skipping empty history entry [%d] Round %d: %s (%s)\n",
+						idx, entry.Round, entry.Speaker, entry.Side)
+					continue
+				}
+
+				var role string
+				if entry.Side == roleTag {
+					// This is the current speaker's own previous message
+					role = "assistant"
+				} else {
+					// This is the opponent's message
+					role = "user"
+				}
+
+				turnMessages = append(turnMessages, llm.Message{
+					Role:    role,
+					Content: entry.Content,
+				})
+
+				fmt.Printf("[DEBATE]   History[%d] Round %d: %s (%s) -> role=%s, length=%d\n",
+					idx, entry.Round, entry.Speaker, entry.Side, role, len(entry.Content))
+			}
+
+			fmt.Printf("[DEBATE] Total messages in context: %d (including system prompt)\n", len(turnMessages))
 		}
 
 		// Debug: Print the full message context being sent to LLM
@@ -153,10 +206,37 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 			"side":    roleTag,
 		})
 
+		// Calculate max_tokens based on sentence limit
+		// Estimate: ~50 tokens per sentence (conservative average)
+		maxTokens := 0
+		if currentConfig.MaxSentences > 0 {
+			// Check if this is a reasoning model and add extra budget for reasoning overhead
+			reasoningOverhead := 0
+			if strings.Contains(strings.ToLower(currentConfig.Model), "thinking") ||
+				strings.Contains(strings.ToLower(currentConfig.Model), "reasoning") ||
+				strings.Contains(strings.ToLower(currentConfig.Model), "k2") {
+				// Reasoning models can consume 15,000+ tokens just for reasoning
+				// Add substantial overhead to ensure actual response generation
+				reasoningOverhead = 20000 // Large buffer for reasoning process
+				fmt.Printf("[DEBATE] Reasoning model detected: %s, adding %d token overhead\n", currentConfig.Model, reasoningOverhead)
+			}
+
+			maxTokens = currentConfig.MaxSentences*400 + reasoningOverhead
+			fmt.Printf("[DEBATE] Max sentences: %d, calculated max_tokens: %d (includes %d reasoning overhead)\n",
+				currentConfig.MaxSentences, maxTokens, reasoningOverhead)
+		}
+
 		// Stream
-		stream, errChan := currentClient.ChatStream(turnMessages)
+		fmt.Printf("[DEBATE] Starting stream for %s (%s) with max_tokens=%d\n", currentName, roleTag, maxTokens)
+		fmt.Printf("[DEBATE] Messages being sent to %s (%s):\n", currentName, roleTag)
+		for i, msg := range turnMessages {
+			fmt.Printf("[DEBATE]   Msg[%d] [%s]: %s\n", i, msg.Role, msg.Content[:min(len(msg.Content), 100)])
+		}
+		stream, errChan := currentClient.ChatStream(turnMessages, maxTokens)
+		fmt.Printf("[DEBATE] ChatStream returned for %s (%s)\n", currentName, roleTag)
 
 		fullContent := ""
+		chunkCount := 0
 
 		// Read Stream
 	StreamLoop:
@@ -164,15 +244,23 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 			select {
 			case content, ok := <-stream:
 				if !ok {
+					fmt.Printf("[DEBATE] Stream closed for %s (%s) after %d chunks, total content length: %d\n",
+						currentName, roleTag, chunkCount, len(fullContent))
 					break StreamLoop
 				}
 				fullContent += content
+				chunkCount++
+				if chunkCount <= 3 || chunkCount%10 == 0 {
+					fmt.Printf("[DEBATE] %s (%s) chunk %d: '%s' (total length: %d)\n",
+						currentName, roleTag, chunkCount, content[:min(len(content), 50)], len(fullContent))
+				}
 				sse.SendEvent("chunk", map[string]string{
 					"text": content,
 					"side": roleTag,
 				})
 			case err := <-errChan:
 				if err != nil {
+					fmt.Printf("[DEBATE] Stream error for %s (%s): %v\n", currentName, roleTag, err)
 					sse.SendEvent("error", map[string]string{"error": err.Error()})
 					return
 				}
@@ -196,12 +284,24 @@ func RunDebate(req DebateRequest, sse *SSEServer) {
 			"side":    roleTag,
 		})
 
-		// Save this response to conversation history
-		conversationHistory = append(conversationHistory, cleanContent)
-		fmt.Printf("[DEBATE] History now has %d entries\n", len(conversationHistory))
+		// Only save to conversation history if the response is not empty
+		// This prevents corrupted conversation context when sentence limits result in empty responses
+		if len(cleanContent) > 0 {
+			// Save this response to conversation history with full metadata
+			conversationHistory = append(conversationHistory, HistoryEntry{
+				Speaker: currentName,
+				Side:    roleTag,
+				Content: cleanContent,
+				Round:   i,
+			})
+			fmt.Printf("[DEBATE] History now has %d entries (Round %d: %s)\n", len(conversationHistory), i, currentName)
+		} else {
+			fmt.Printf("[DEBATE] Skipping empty response from %s (%s) - not adding to history\n", currentName, roleTag)
+		}
 
 		// Pause before next turn to allow frontend to settle and user to read
-		time.Sleep(2 * time.Second)
+		// Also helps with API provider rate limiting
+		time.Sleep(3 * time.Second)
 	}
 
 	sse.SendEvent("done", map[string]string{"status": "complete"})
